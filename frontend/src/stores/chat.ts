@@ -13,6 +13,7 @@ import {
 import { enrichMessages as enrichMessagesShared, formatToolArgs, toolDescription, toolLabel, type MsgBlock, type ToolBlock } from '@/utils/messageGroup'
 import { useConversationFeedStore } from '@/stores/conversationFeed'
 import { useAirlockI18n } from '@/i18n'
+import { createRequestEpoch } from '@/utils/requestEpoch'
 
 // Sliding-window pagination keeps the browser's in-memory message list
 // bounded. Scrolling up past the top fetches an older page; if the window
@@ -134,6 +135,10 @@ export const useChatStore = defineStore('chat', () => {
   let eventRevision = 0
   let reconciliation = 0
   let needsSnapshot = false
+  // HTTP admission and cancellation can settle after a newer user action.
+  // Only the current intent may change the active run or cancellation state.
+  const promptRequests = createRequestEpoch()
+  const cancelRequests = createRequestEpoch()
 
   function tryFromJson<T>(schema: any, payload: unknown): T | null {
     if (!payload || typeof payload !== 'object') return null
@@ -543,6 +548,10 @@ export const useChatStore = defineStore('chat', () => {
   async function cancelRun() {
     const runId = currentRunId.value
     if (!runId || cancelling.value) return
+    promptRequests.advance()
+    reconciliation++
+    eventRevision++
+    const cancellation = cancelRequests.advance()
     cancelling.value = true
     cancelledRunIds.add(runId)
     finalizeMessage({ cancelled: true })
@@ -555,7 +564,7 @@ export const useChatStore = defineStore('chat', () => {
       // here — the optimistic UI flip is what the user sees.
       console.warn('[chat] cancel run failed (ignored)', err)
     } finally {
-      cancelling.value = false
+      if (cancelRequests.isCurrent(cancellation)) cancelling.value = false
     }
   }
 
@@ -704,6 +713,7 @@ export const useChatStore = defineStore('chat', () => {
   // conversation the empty-state text and a stale permission card
   // render at the same time.
   function resetTransient() {
+    cancelRequests.advance()
     streamingText.value = ''
     activeToolCalls.clear()
     streamingBlocks.value = []
@@ -770,6 +780,7 @@ export const useChatStore = defineStore('chat', () => {
   // so "New chat" and an agent's Chat button always start fresh. Past
   // threads are reached through the sidebar.
   async function loadConversation(agentId: string, convId?: string) {
+    promptRequests.advance()
     reconciliation++
     needsSnapshot = false
     conversationId.value = null
@@ -864,6 +875,10 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function sendMessage(agentId: string, text: string, approved?: boolean, filePaths?: string[]) {
+    const prompt = promptRequests.advance()
+    const isCurrentPrompt = () => promptRequests.isCurrent(prompt) && boundAgentId.value === agentId
+    cancelRequests.advance()
+    cancelling.value = false
     reconciliation++
     eventRevision++
     needsSnapshot = false
@@ -899,12 +914,9 @@ export const useChatStore = defineStore('chat', () => {
       // the resumed run emits (run.started/text_delta/complete) — the
       // backend resumes and finishes but the UI stays stuck on
       // "(cancelled)". Approving/denying is an explicit decision to
-      // continue, so drop the cancel guard. Clearing the whole set is
-      // safe: event scoping still goes through the currentRunId check in
-      // isActiveRun, and a different old run's id can't equal the new
-      // resume run's id.
-      cancelledRunIds.clear()
-      cancelling.value = false
+      // continue that exact run. Retain other cancelled IDs so their late
+      // run.started events cannot claim the new response.
+      if (resumeRunId) cancelledRunIds.delete(resumeRunId)
       // Drop the optimistic "(cancelled)" tag cancelRun() stamped on the
       // turn we're now resuming — it's no longer true. (Refresh wouldn't
       // show it either; the DB never had it.)
@@ -968,7 +980,9 @@ export const useChatStore = defineStore('chat', () => {
 
     try {
       const { data } = await api.post(`/api/v1/agents/${agentId}/prompt`, payload)
+      if (!isCurrentPrompt()) return
       const response = fromJson(PromptResponseSchema, data)
+      if (cancelledRunIds.has(response.runId)) return
       console.log('[chat] prompt response', { runId: response.runId, conversationId: response.conversationId, commandReply: response.commandReply })
 
       if (response.conversationId) {
@@ -978,6 +992,7 @@ export const useChatStore = defineStore('chat', () => {
         // can see the newly created conversation.
         if (wasNew) {
           await refreshConversations(agentId)
+          if (!isCurrentPrompt()) return
           void useConversationFeedStore().loadFirst()
         }
       }
@@ -1006,6 +1021,9 @@ export const useChatStore = defineStore('chat', () => {
         if (sending.value) finalizeMessage()
       }, 5 * 60 * 1000)
     } catch (err) {
+      // A cancelled/superseded request must not clear the next reply or make
+      // the view restore its old composer text when this promise rejects.
+      if (!isCurrentPrompt()) return
       // Roll back the optimistic user row and re-throw so the view can
       // toast the backend's message (e.g. the 409 "agent is stopped"
       // notice) and restore the composer text.
@@ -1017,6 +1035,7 @@ export const useChatStore = defineStore('chat', () => {
       if (isResume) {
         try {
           const { data } = await api.get(`/api/v1/conversations/${conversationId.value}`)
+          if (!isCurrentPrompt()) return
           const resp = fromJson(GetConversationResponseSchema, data)
           if (resp.pendingConfirmation) {
             restorePendingConfirmation(resp.pendingConfirmation, messages.value)
@@ -1031,6 +1050,7 @@ export const useChatStore = defineStore('chat', () => {
             sending.value = currentRunId.value !== null
           }
         } catch {
+          if (!isCurrentPrompt()) return
           pendingConfirmation.value = confirmationToRestore
           currentRunId.value = runIdToRestore
         }
@@ -1040,6 +1060,10 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function cleanup() {
+    promptRequests.advance()
+    cancelRequests.advance()
+    cancelling.value = false
+    if (sendingTimeout) { clearTimeout(sendingTimeout); sendingTimeout = null }
     pendingNotifications.length = 0
     for (const unsub of unsubscribers) unsub()
     unsubscribers.length = 0

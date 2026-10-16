@@ -20,6 +20,7 @@
 import type { AgentMessageInfo } from '@/gen/airlock/v1/types_pb'
 import type { AirlockI18nComposable } from '@/i18n'
 import { chatMessages } from '@/i18n/messages/chat'
+import { visibleAssistantText } from './visibleAssistantText'
 
 type Translate = AirlockI18nComposable['t']
 
@@ -161,6 +162,7 @@ export function enrichMessages(msgs: AgentMessageInfo[], t: Translate = defaultT
     // blocks renderer — i.e. it silently disappears from the chat.
     if (msg.source && msg.source !== 'user') continue
     const parts = parseParts((msg as any).parts)
+    msg.content = visibleAssistantText(msg.content, parts)
     const rowBlocks: MsgBlock[] = []
     if (parts) {
       for (const p of parts) {

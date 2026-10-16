@@ -708,7 +708,7 @@ function formatTokens(n: number): string {
              streamingBlocks (text / tool interleaved) — same shape as the
              finalized/persisted blocks[], so there's no reordering and no
              visual snap when the run completes. -->
-        <div v-if="streamingRender.length" style="display: flex; justify-content: flex-start">
+        <div v-if="streamingRender.length || (chat.currentRunId && !chat.pendingConfirmation)" style="display: flex; justify-content: flex-start">
           <div class="msg-response">
             <div :style="{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }">
               <template v-for="(entry, ei) in streamingRender" :key="ei">
@@ -755,6 +755,7 @@ function formatTokens(n: number): string {
                 severity="secondary"
                 size="small"
                 :loading="chat.cancelling"
+                :disabled="chat.cancelling"
                 @click="chat.cancelRun"
               />
             </div>

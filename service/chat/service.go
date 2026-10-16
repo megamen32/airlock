@@ -1,4 +1,4 @@
-// Package chat runs app-bound conversations in Airlock through the shared Sol
+// Package chat runs app-bound conversations through default Sol or an adapted
 // runtime. Apps execute capabilities, never model prompt loops.
 package chat
 
@@ -38,6 +38,7 @@ type Backend interface {
 }
 
 type Service struct {
+	runtimes  runtimeRouter
 	db        *db.DB
 	broker    *capabilities.Service
 	leases    *chatruns.Service
@@ -58,8 +59,9 @@ func New(database *db.DB, broker *capabilities.Service, backend Backend, executo
 	if database == nil || broker == nil || backend == nil || executors == nil || logger == nil {
 		panic("chat: database, broker, backend, executors and logger are required")
 	}
+	runtimes := mustRuntimeRouter()
 	stopCtx, stop := context.WithCancel(context.Background())
-	return &Service{db: database, broker: broker, leases: chatruns.New(database), backend: backend, executors: executors, logger: logger, stopCtx: stopCtx, stop: stop, done: make(chan struct{})}
+	return &Service{runtimes: runtimes, db: database, broker: broker, leases: chatruns.New(database), backend: backend, executors: executors, logger: logger, stopCtx: stopCtx, stop: stop, done: make(chan struct{})}
 }
 
 // Shutdown rejects admission, interrupts hosted chat, and waits for runtime,
@@ -211,6 +213,10 @@ func (s *Service) run(ctx context.Context, scope capabilities.Scope, input wire.
 			result, err = nil, errors.New("chat runtime panicked")
 		}
 	}()
+	runtime, err := s.runtimes.preflight(scope, input, s.logger)
+	if err != nil {
+		return nil, err
+	}
 	definitions, err := s.broker.Catalog(ctx, scope)
 	if err != nil {
 		return nil, err
@@ -262,7 +268,7 @@ func (s *Service) run(ctx context.Context, scope capabilities.Scope, input wire.
 		}
 		return &loggedExecutor{Session: executor, service: s, scope: scope}, nil
 	}
-	return chatruntime.Run(ctx, in)
+	return runtime.Run(ctx, in)
 }
 
 type scopedBroker struct {
