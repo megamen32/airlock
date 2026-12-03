@@ -35,6 +35,16 @@ const router = createRouter({
         { path: '', name: 'auth-relay', component: () => import('@/views/AuthRelayView.vue') },
       ],
     },
+    // Public documentation is intentionally outside the authenticated app
+    // shell so a reader can reach the architecture and security overview
+    // before creating an account.
+    {
+      path: '/docs',
+      children: [
+        { path: '', name: 'docs', component: () => import('@/views/DocsView.vue') },
+        { path: ':docId', name: 'docs-document', component: () => import('@/views/DocsView.vue') },
+      ],
+    },
 
     // Authenticated routes
     {
